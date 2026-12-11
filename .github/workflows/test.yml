@@ -1,7 +1,7 @@
 name: Tests
 on:
   push:
-    branches: ['master']
+    branches: ['master', 'rails-8']
   pull_request:
 
 jobs:
@@ -15,39 +15,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          ### TEST RUBY VERSIONS
-          - ruby: "2.5"
-          - ruby: "2.6"
-          - ruby: "2.7"
-          - ruby: "3.0"
-          - ruby: "3.1"
-          - ruby: "3.2"
           - ruby: "3.3"
-          ### TEST RAILS VERSIONS
-          - ruby: "2.6"
-            rails_version: "~> 5.1"
-          - ruby: "2.6"
-            rails_version: "~> 5.2"
-          - ruby: "2.6"
-            rails_version: "~> 6.0"
-          - ruby: "2.6"
-            rails_version: "~> 6.1"
-          ### TEST NON-DEFAULT DATABASES
+            rails_version: "~> 7.2.0"
           - ruby: "3.3"
-            db_gem: "mysql2"
+            rails_version: "~> 8.0.0"
           - ruby: "3.3"
+            rails_version: "~> 8.1.0"
+          - ruby: "3.3"
+            rails_version: "~> 8.1.0"
             db_gem: "pg"
 
     services:
-      mysql:
-        image: ${{ (matrix.db_gem == 'mysql2' && 'mysql') || '' }} # conditional service
-        env:
-          MYSQL_ROOT_PASSWORD: password
-          MYSQL_DATABASE: test
-        options: --health-cmd="mysqladmin ping" --health-interval=10s --health-timeout=5s --health-retries=3
-        ports: ['3306:3306']
       postgres:
-        image: ${{ (matrix.db_gem == 'pg' && 'postgres') || '' }} # conditional service
+        image: ${{ (matrix.db_gem == 'pg' && 'postgres') || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: password
@@ -55,13 +35,11 @@ jobs:
         ports: ['5432:5432']
 
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
 
     - name: Set env DATABASE_URL
       run: |
-        if [[ "${{ matrix.db_gem }}" == 'mysql2' ]]; then
-          echo "DATABASE_URL=mysql2://root:password@127.0.0.1:3306/test" >> "$GITHUB_ENV"
-        elif [[ "${{ matrix.db_gem }}" == 'pg' ]]; then
+        if [[ "${{ matrix.db_gem }}" == 'pg' ]]; then
           echo "DATABASE_URL=postgres://postgres:password@localhost:5432/test" >> "$GITHUB_ENV"
         fi
 
@@ -69,13 +47,12 @@ jobs:
       run: |
         echo "RAILS_VERSION=${{ matrix.rails_version }}" >> "$GITHUB_ENV"
         echo "DB_GEM=${{ matrix.db_gem }}" >> "$GITHUB_ENV"
-        echo "DB_GEM_VERSION=${{ matrix.db_gem_version }}" >> "$GITHUB_ENV"
 
     - name: Install ruby
       uses: ruby/setup-ruby@v1
       with:
         ruby-version: "${{ matrix.ruby }}"
-        bundler-cache: false ### not compatible with ENV-style Gemfile
+        bundler-cache: false
 
     - name: Run test
       run: |

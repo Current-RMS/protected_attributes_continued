@@ -15,11 +15,7 @@ module ActiveRecord
 
           attr_names.each do |association_name|
             if reflection = reflect_on_association(association_name)
-              if ActiveRecord::VERSION::MAJOR == 4 && ActiveRecord::VERSION::MINOR == 0
-                reflection.options[:autosave] = true
-              else
-                reflection.autosave = true
-              end
+              reflection.autosave = true
               add_autosave_association_callbacks(reflection)
 
               nested_attributes_options = self.nested_attributes_options.dup
@@ -28,19 +24,30 @@ module ActiveRecord
 
               type = (reflection.collection? ? :collection : :one_to_one)
 
-              generated_methods_module = (ActiveRecord::VERSION::MAJOR == 4 && ActiveRecord::VERSION::MINOR == 0) ? generated_feature_methods : generated_association_methods
-
               # def pirate_attributes=(attributes)
               #   assign_nested_attributes_for_one_to_one_association(:pirate, attributes, mass_assignment_options)
               # end
-              generated_methods_module.module_eval <<-eoruby, __FILE__, __LINE__ + 1
-                if method_defined?(:#{association_name}_attributes=)
-                  remove_method(:#{association_name}_attributes=)
-                end
-                def #{association_name}_attributes=(attributes)
-                  assign_nested_attributes_for_#{type}_association(:#{association_name}, attributes, mass_assignment_options)
-                end
-              eoruby
+              if ActiveRecord.gem_version >= Gem::Version.new("8.1")
+                generated_association_methods.module_eval <<-eoruby, __FILE__, __LINE__ + 1
+                  if method_defined?(:#{association_name}_attributes=)
+                    remove_method(:#{association_name}_attributes=)
+                  end
+                  def #{association_name}_attributes=(attributes)
+                    association = association(:#{association_name})
+                    deprecated_associations_api_guard(association, __method__)
+                    assign_nested_attributes_for_#{type}_association(:#{association_name}, attributes, mass_assignment_options)
+                  end
+                eoruby
+              else
+                generated_association_methods.module_eval <<-eoruby, __FILE__, __LINE__ + 1
+                  if method_defined?(:#{association_name}_attributes=)
+                    remove_method(:#{association_name}_attributes=)
+                  end
+                  def #{association_name}_attributes=(attributes)
+                    assign_nested_attributes_for_#{type}_association(:#{association_name}, attributes, mass_assignment_options)
+                  end
+                eoruby
+              end
             else
               raise ArgumentError, "No association found for name `#{association_name}'. Has it been defined yet?"
             end
@@ -88,19 +95,8 @@ module ActiveRecord
           raise ArgumentError, "ActionController::Parameters or Hash or Array expected, got #{attributes_collection.class.name} (#{attributes_collection.inspect})"
         end
 
-        if limit = options[:limit]
-          limit = case limit
-          when Symbol
-            send(limit)
-          when Proc
-            limit.call
-          else
-            limit
-          end
-
-          if limit && attributes_collection.size > limit
-            raise ::ActiveRecord::NestedAttributes::TooManyRecords, "Maximum #{limit} records are allowed. Got #{attributes_collection.size} records instead."
-          end
+        if ActiveRecord.gem_version < Gem::Version.new("8.1")
+          check_record_limit!(options[:limit], attributes_collection)
         end
 
         if attributes_collection.is_a? Hash
@@ -112,49 +108,65 @@ module ActiveRecord
           end
         end
 
+        if ActiveRecord.gem_version >= Gem::Version.new("8.1")
+          check_record_limit!(options[:limit], attributes_collection)
+        end
+
         association = association(association_name)
 
         existing_records = if association.loaded?
           association.target
         else
-          attribute_ids = attributes_collection.map{|a| a['id'] || a[:id] }.compact
+          attribute_ids = attributes_collection.filter_map { |a| a['id'] || a[:id] }
           attribute_ids.empty? ? [] : association.scope.where(association.klass.primary_key => attribute_ids)
         end
 
-        attributes_collection.each do |attributes|
+        records = attributes_collection.map do |attributes|
           if attributes.class.name == 'ActionController::Parameters'
             attributes = attributes.to_unsafe_h
           elsif !attributes.is_a?(Hash) && !attributes.is_a?(Array)
             raise ArgumentError, "ActionController::Parameters or Hash or Array expected, got #{attributes.class.name} (#{attributes.inspect})"
           end
-          
+
           attributes = attributes.with_indifferent_access
 
           if attributes['id'].blank?
             unless reject_new_record?(association_name, attributes)
               association.build(attributes.except(*unassignable_keys(assignment_opts)), assignment_opts)
             end
-          elsif existing_record = existing_records.detect { |record| record.id.to_s == attributes['id'].to_s }
-            unless association.loaded? || call_reject_if(association_name, attributes)
+          elsif existing_record = _find_nested_record_by_id(association.klass, existing_records, attributes['id'])
+            unless call_reject_if(association_name, attributes)
               # Make sure we are operating on the actual object which is in the association's
               # proxy_target array (either by finding it, or adding it if not found)
-              target_record = association.target.detect { |record| record == existing_record }
+              # Take into account that the proxy_target may have changed due to callbacks
+              target_record = _find_nested_record_by_id(association.klass, association.target, attributes['id'])
 
               if target_record
                 existing_record = target_record
               else
-                association.add_to_target(existing_record)
+                association.add_to_target(existing_record, skip_callbacks: true)
               end
-            end
 
-            if !call_reject_if(association_name, attributes)
               assign_to_or_mark_for_destruction(existing_record, attributes, options[:allow_destroy], assignment_opts)
+              existing_record
             end
           elsif assignment_opts[:without_protection]
             association.build(attributes.except(*unassignable_keys(assignment_opts)), assignment_opts)
           else
             raise_nested_attributes_record_not_found!(association_name, attributes['id'])
           end
+        end
+
+        association.nested_attributes_target = records
+      end
+
+      if ActiveRecord.gem_version >= Gem::Version.new("8.0")
+        def _find_nested_record_by_id(klass, records, id)
+          find_record_by_id(klass, records, id)
+        end
+      else
+        def _find_nested_record_by_id(_klass, records, id)
+          find_record_by_id(records, id)
         end
       end
 
