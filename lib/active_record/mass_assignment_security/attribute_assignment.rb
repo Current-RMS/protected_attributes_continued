@@ -84,13 +84,27 @@ module ActiveRecord
 
       protected
 
-      def _assign_attribute(k, v)
-        public_send("#{k}=", v)
-      rescue NoMethodError
-        if respond_to?("#{k}=")
-          raise
-        else
-          raise UnknownAttributeError.new(self, k)
+      if ActiveModel.gem_version >= Gem::Version.new("8.0")
+        def _assign_attribute(k, v)
+          setter = :"#{k}="
+          public_send(setter, v)
+        rescue NoMethodError
+          if respond_to?(setter)
+            raise
+          else
+            attribute_writer_missing(k.to_s, v)
+          end
+        end
+      else
+        def _assign_attribute(k, v)
+          setter = :"#{k}="
+          public_send(setter, v)
+        rescue NoMethodError
+          if respond_to?(setter)
+            raise
+          else
+            raise UnknownAttributeError.new(self, k.to_s)
+          end
         end
       end
 

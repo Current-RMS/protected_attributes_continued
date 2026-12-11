@@ -1238,6 +1238,7 @@ class MassAssignmentSecurityNestedAttributesTest < ActiveSupport::TestCase
 
   def test_accepts_nested_attributes_for_raises_when_limit_is_reached
     team = Team.create
+    original_options = team.nested_attributes_options[:nested_battles].dup
     team.nested_attributes_options[:nested_battles].merge!(limit: 2)
 
     assert_raises(ActiveRecord::NestedAttributes::TooManyRecords) do
@@ -1246,6 +1247,91 @@ class MassAssignmentSecurityNestedAttributesTest < ActiveSupport::TestCase
         '1' => { :team_id => Team.create.id },
         '2' => { :team_id => Team.create.id }
       }
+    end
+  ensure
+    team.nested_attributes_options[:nested_battles] = original_options if original_options
+  end
+
+  def test_accepts_nested_attributes_for_create_update_and_destroy_collection
+    klass = Class.new(ActiveRecord::Base) do
+      def self.name
+        "BoundedTeam"
+      end
+
+      self.table_name = "teams"
+      has_many :nested_battles, foreign_key: :team_id
+      accepts_nested_attributes_for :nested_battles, allow_destroy: true, limit: 2
+      attr_accessible :nested_battles_attributes
+    end
+
+    team = klass.create!(nested_battles_attributes: [{ battle_type: "Wolf" }, { battle_type: "Vampire" }])
+    assert_equal 2, team.nested_battles.count
+
+    first_battle, second_battle = team.nested_battles.order(:id).to_a
+    team.update!(
+      nested_battles_attributes: [
+        { id: first_battle.id, battle_type: "UpdatedWolf" },
+        { id: second_battle.id, _destroy: "1" }
+      ]
+    )
+
+    team.reload
+    assert_equal ["UpdatedWolf"], team.nested_battles.pluck(:battle_type)
+
+    if ActiveRecord.gem_version >= Gem::Version.new("8.1")
+      # Rails 8.1 checks record limits after normalizing a single-record Hash into an Array.
+      team.nested_battles_attributes = { id: first_battle.id, battle_type: "SingleHash", battle_id: 99 }
+      assert_equal "SingleHash", team.nested_battles.find { |b| b.id == first_battle.id }.battle_type
+    end
+  end
+
+  def test_dup_works_with_protected_attributes
+    person = LoosePerson.create!(:first_name => 'David', :gender => 'm')
+    copy = person.dup
+
+    assert copy.new_record?
+    assert_nil copy.id
+    assert_equal 'David', copy.first_name
+    assert_equal 'm', copy.gender
+  end
+
+  def test_init_internals_preserves_strict_loading_mode
+    if ActiveRecord.gem_version >= Gem::Version.new("8.0")
+      klass = Class.new(ActiveRecord::Base) do
+        self.table_name = "people"
+        self.strict_loading_by_default = true
+        self.strict_loading_mode = :n_plus_one_only
+        attr_accessible :first_name
+      end
+
+      record = klass.new(first_name: "Strict")
+      assert record.strict_loading?
+      assert_equal :n_plus_one_only, record.strict_loading_mode
+    else
+      person = LoosePerson.new(first_name: "Standard")
+      assert_equal :all, person.strict_loading_mode
+    end
+  end
+
+  def test_attribute_writer_missing_hook_on_rails_8_plus
+    if ActiveModel.gem_version >= Gem::Version.new("8.0")
+      captured = []
+      klass = Class.new(ActiveRecord::Base) do
+        self.table_name = "people"
+        attr_accessible :first_name, :ghost_attr
+
+        define_method(:attribute_writer_missing) do |name, value|
+          captured << [name, value]
+        end
+      end
+
+      record = klass.new(first_name: "David", ghost_attr: "boo")
+      assert_equal "David", record.first_name
+      assert_equal [["ghost_attr", "boo"]], captured
+    else
+      assert_raises(ActiveModel::UnknownAttributeError) do
+        LoosePerson.new(nonexistent_column: "value")
+      end
     end
   end
 end

@@ -42,10 +42,8 @@ class StrongParametersFallbackTest < ActiveSupport::TestCase
     end
 
     untrusted_params = ActionController::Parameters.new(admin: true)
-    if ActiveRecord::VERSION::MAJOR == 5 && ActiveRecord::VERSION::MINOR == 0
-      untrusted_params = untrusted_params.to_h
-    end
-    assert_equal({}, klass.new.send(:sanitize_for_mass_assignment, untrusted_params))
+    sanitized = klass.new.send(:sanitize_for_mass_assignment, untrusted_params)
+    assert_equal({}, sanitized.respond_to?(:to_unsafe_h) ? sanitized.to_unsafe_h : sanitized)
   end
 
   test "with PORO including MassAssignmentSecurity that does not use a protection macro" do
